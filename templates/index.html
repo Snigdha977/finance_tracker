@@ -1,0 +1,215 @@
+<!Doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Personal Finance Manager</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; background:#f4f7fb; margin:0; padding:20px; }
+    .container{ max-width:1000px; margin:0 auto; }
+    .grid{ display:grid; grid-template-columns: 1fr 380px; gap:20px; }
+    .card{ background:white; padding:16px; border-radius:8px; box-shadow:0 6px 14px rgba(20,20,60,0.06); }
+    form input, form select { width:100%; padding:8px; margin:6px 0; border-radius:6px; border:1px solid #ddd; }
+    button{ padding:10px 14px; border:none; background:#4f46e5; color:white; border-radius:6px; cursor:pointer; }
+    button.secondary{ background:#059669; margin-left:8px; }
+    .small { font-size:13px; color:#666; }
+    canvas { max-width:100%; height:300px; }
+    .controls { display:flex; gap:8px; align-items:center; margin-top:8px; }
+    .input-sm { width:80px; padding:6px; border-radius:6px; border:1px solid #ddd; }
+    #recs div { margin-bottom:6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Personal Finance Manager</h1>
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h3>Add Transaction</h3>
+          <form id="tx-form" onsubmit="return false;">
+            <label>Date</label>
+            <input type="date" id="date" />
+            <label>Type</label>
+            <select id="type">
+              <option value="expense">Expense</option>
+              <option value="income">Income</option>
+            </select>
+            <label>Amount</label>
+            <input type="number" id="amount" step="0.01" />
+            <label>Category</label>
+            <input type="text" id="category" placeholder="e.g. Food, Rent, Salary" />
+            <label>Note</label>
+            <input type="text" id="note" />
+            <div class="controls">
+              <button type="button" onclick="addTx()">Add</button>
+              <button type="button" onclick="clearForm()" class="secondary">Clear</button>
+              <span id="msg" class="small"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" style="margin-top:12px;">
+          <h3>Set Budget (per category)</h3>
+          <input id="bcat" placeholder="Category" />
+          <input id="bamt" type="number" step="0.01" placeholder="Monthly budget amount" />
+          <div class="controls">
+            <button onclick="setBudget()">Set Budget</button>
+            <span id="bmsg" class="small"></span>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px;">
+          <h3>Exports & Recommendations</h3>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button onclick="exportCSV()">Export Transactions CSV</button>
+            <button onclick="showRecs()" class="secondary">Get Recommendations</button>
+          </div>
+          <div id="recs" style="margin-top:8px"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h3>Monthly Summary</h3>
+          <p class="small">Choose month/year (defaults to current)</p>
+          <div style="display:flex; gap:8px; align-items:center; margin-top:6px;">
+            <input id="month" type="number" min="1" max="12" placeholder="Month" class="input-sm"/>
+            <input id="year" type="number" min="2000" max="2100" placeholder="Year" class="input-sm"/>
+            <button id="loadBtn">Load</button>
+          </div>
+          <div style="display:flex; gap:8px; margin-top:12px;">
+            <div style="flex:1">
+              <canvas id="pie"></canvas>
+            </div>
+            <div style="flex:1">
+              <canvas id="bar"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px;">
+          <h3>Balance Over Time</h3>
+          <canvas id="line"></canvas>
+        </div>
+
+        <div class="card" style="margin-top:12px;">
+          <h3>Recent Transactions</h3>
+          <div id="tx-list" style="max-height:200px; overflow:auto"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+let pieChart=null, barChart=null, lineChart=null;
+
+async function addTx(){
+  const date = document.getElementById('date').value;
+  const type = document.getElementById('type').value;
+  const amount = document.getElementById('amount').value;
+  const category = document.getElementById('category').value || 'Uncategorized';
+  const note = document.getElementById('note').value || '';
+  if(!amount || !date){ document.getElementById('msg').innerText='Enter date & amount'; return; }
+  const res = await fetch('/api/add_transaction', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({date, type, amount, category, note})
+  });
+  const data = await res.json();
+  if(res.ok){ document.getElementById('msg').innerText='Added ✓'; clearForm(); loadSummary(); loadList(); setTimeout(()=>document.getElementById('msg').innerText='',2000); }
+  else document.getElementById('msg').innerText='Error: ' + (data.error || data.message);
+}
+
+function clearForm(){
+  document.getElementById('tx-form').reset();
+  document.getElementById('msg').innerText='';
+}
+
+async function setBudget(){
+  const category = document.getElementById('bcat').value;
+  const amount = document.getElementById('bamt').value;
+  if(!category || !amount){ document.getElementById('bmsg').innerText='Provide both'; return; }
+  const res = await fetch('/api/set_budget', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({category, amount})
+  });
+  const j = await res.json();
+  document.getElementById('bmsg').innerText = j.message || 'OK';
+  setTimeout(()=>document.getElementById('bmsg').innerText='',2000);
+  loadSummary();
+}
+
+async function loadSummary(){
+  const m = parseInt(document.getElementById('month').value) || undefined;
+  const y = parseInt(document.getElementById('year').value) || undefined;
+  let url = '/api/summary';
+  if(m && y) url += `?month=${m}&year=${y}`;
+  const res = await fetch(url);
+  if(!res.ok){ alert('Failed to load summary'); return; }
+  const j = await res.json();
+
+  // Pie for category breakdown
+  const labels = Object.keys(j.category_breakdown);
+  const values = labels.map(k => j.category_breakdown[k]);
+
+  if(pieChart) pieChart.destroy();
+  pieChart = new Chart(document.getElementById('pie'), {
+    type:'pie',
+    data:{ labels, datasets:[{ data: values, backgroundColor: ['#f97316','#fb7185','#60a5fa','#7c3aed','#34d399','#f472b6'] }]},
+    options:{plugins:{legend:{position:'bottom'}}, responsive:true}
+  });
+
+  // Bar: income vs expense
+  if(barChart) barChart.destroy();
+  barChart = new Chart(document.getElementById('bar'), {
+    type:'bar',
+    data:{ labels:['Income','Expenses'], datasets:[{ label:'Amount', data:[j.income, j.expense], backgroundColor:['#10b981','#ef4444'] }]},
+    options:{ indexAxis:'y', plugins:{legend:{display:false}}, responsive:true, scales:{ x:{ beginAtZero:true } } }
+  });
+
+  // Line: balance over time
+  const series = j.series || [];
+  const dates = series.map(s=>s.date);
+  const balances = series.map(s=>s.balance);
+  if(lineChart) lineChart.destroy();
+  lineChart = new Chart(document.getElementById('line'), {
+    type:'line',
+    data:{ labels:dates, datasets:[{ label:'Cumulative Balance', data:balances, borderColor:'#4f46e5', tension:0.2, fill:true, backgroundColor:'rgba(79,70,229,0.08)' }]},
+    options:{ scales:{ x:{ display:true, ticks:{ maxRotation:45, minRotation:0 }}, y:{ beginAtZero:true } }, plugins:{ title:{ display:true, text:'Balance Over Time' } }, responsive:true }
+  });
+}
+
+document.getElementById('loadBtn').addEventListener('click', loadSummary);
+
+async function loadList(){
+  const res = await fetch('/api/transactions');
+  const arr = await res.json();
+  const el = document.getElementById('tx-list');
+  el.innerHTML = arr.slice(0,40).map(t => `<div style="border-bottom:1px solid #eee; padding:6px 0;"><strong>${t.date}</strong> <span class="small">${t.type}</span> <div>${t.category} - ₹${t.amount}</div><div class="small">${t.note}</div></div>`).join('');
+}
+
+async function showRecs(){
+  const m = parseInt(document.getElementById('month').value) || undefined;
+  const y = parseInt(document.getElementById('year').value) || undefined;
+  let url = '/api/recommendations';
+  if(m && y) url += `?month=${m}&year=${y}`;
+  const res = await fetch(url);
+  const j = await res.json();
+  const container = document.getElementById('recs');
+  container.innerHTML = '';
+  j.recommendations.forEach(r => {
+    const d = document.createElement('div');
+    d.textContent = '• ' + r;
+    container.appendChild(d);
+  });
+}
+
+function exportCSV(){
+  window.location.href = '/export_csv';
+}
+
+// initialize UI
+loadSummary();
+loadList();
+</script>
+</body>
+</html>
